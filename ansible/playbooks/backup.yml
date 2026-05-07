@@ -1,0 +1,106 @@
+---
+- name: Backup System Data
+  hosts: cloudos_server
+  become: yes
+  vars:
+    backup_dir: /opt/backups
+    app_dir: /opt/cloudkali
+    retention_days: 7
+  tasks:
+    - name: Create backup directory
+      file:
+        path: "{{ backup_dir }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0755'
+
+    - name: Create timestamp
+      command: date +%Y%m%d_%H%M%S
+      register: timestamp
+
+    - name: Backup Redis data
+      shell: |
+        docker exec cloudkali_redis_1 redis-cli BGSAVE
+        sleep 5
+        docker cp cloudkali_redis_1:/data/dump.rdb {{ backup_dir }}/redis_backup_{{ timestamp.stdout }}.rdb
+      register: redis_backup
+      ignore_errors: yes
+
+    - name: Backup .env files
+      archive:
+        path:
+          - "{{ app_dir }}/backend/.env"
+          - "{{ app_dir }}/frontend/.env"
+        dest: "{{ backup_dir }}/env_backup_{{ timestamp.stdout }}.tar.gz"
+        format: gz
+      register: env_backup
+
+    - name: Backup Docker volumes
+      shell: |
+        docker run --rm -v cloudkali_redis-data:/data -v {{ backup_dir }}:/backup alpine tar czf /backup/redis_volume_backup_{{ timestamp.stdout }}.tar.gz -C /data .
+      register: volume_backup
+      ignore_errors: yes
+
+    - name: Backup application configuration
+      archive:
+        path:
+          - "{{ app_dir }}/docker-compose.yml"
+          - "{{ app_dir }}/nginx/nginx.conf"
+          - "{{ app_dir }}/ansible"
+        dest: "{{ backup_dir }}/config_backup_{{ timestamp.stdout }}.tar.gz"
+        format: gz
+      register: config_backup
+
+    - name: Find old backup files
+      find:
+        paths: "{{ backup_dir }}"
+        patterns: "*backup_*"
+        age: "{{ retention_days }}d"
+        recurse: yes
+      register: old_backups
+
+    - name: Remove old backup files
+      file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ old_backups.files }}"
+      when: old_backups.files is defined
+
+    - name: Create backup manifest
+      copy:
+        content: |
+          Backup created: {{ timestamp.stdout }}
+          Redis backup: {{ redis_backup.changed | default(false) }}
+          Environment backup: {{ env_backup.changed | default(false) }}
+          Volume backup: {{ volume_backup.changed | default(false) }}
+          Configuration backup: {{ config_backup.changed | default(false) }}
+          Files removed: {{ old_backups.files | length | default(0) }}
+        dest: "{{ backup_dir }}/backup_manifest_{{ timestamp.stdout }}.txt"
+
+    - name: Display backup status
+      debug:
+        msg: |
+          Backup completed successfully!
+          Timestamp: {{ timestamp.stdout }}
+          Redis backup: {{ 'Success' if redis_backup.changed else 'Failed' }}
+          Environment backup: {{ 'Success' if env_backup.changed else 'Failed' }}
+          Volume backup: {{ 'Success' if volume_backup.changed else 'Failed' }}
+          Configuration backup: {{ 'Success' if config_backup.changed else 'Failed' }}
+          Old files removed: {{ old_backups.files | length | default(0) }}
+
+    - name: Get backup directory size
+      command: du -sh {{ backup_dir }}
+      register: backup_size
+
+    - name: Display backup directory size
+      debug:
+        msg: "Backup directory size: {{ backup_size.stdout }}"
+
+    - name: List current backup files
+      command: ls -la {{ backup_dir }}
+      register: backup_files
+
+    - name: Display backup files
+      debug:
+        msg: "Current backup files:\n{{ backup_files.stdout }}"

@@ -1,0 +1,61 @@
+version: "3.8"
+
+services:
+  backend:
+    build: ./backend
+    ports: 
+      - "8000:8000"
+    environment:
+      - JWT_SECRET=cloudkali-super-secret-key-2024
+      - MAX_SESSIONS=10
+      - SESSION_TIMEOUT_HOURS=2
+      - DOCKER_HOST=tcp://host.docker.internal:2375
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    networks: 
+      - cloudkali-net
+    depends_on:
+      - redis
+
+  frontend:
+    build: ./frontend
+    ports: 
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+    restart: unless-stopped
+    networks: 
+      - cloudkali-net
+    depends_on:
+      - backend
+
+  redis:
+    image: redis:7-alpine
+    ports: 
+      - "6379:6379"
+    volumes: 
+      - redis-data:/data
+    restart: unless-stopped
+    networks: 
+      - cloudkali-net
+
+  nginx:
+    image: nginx:alpine
+    ports: 
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+    depends_on: 
+      - frontend
+      - backend
+    restart: unless-stopped
+    networks: 
+      - cloudkali-net
+
+networks:
+  cloudkali-net:
+    driver: bridge
+
+volumes:
+  redis-data:

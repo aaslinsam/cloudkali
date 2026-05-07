@@ -1,0 +1,92 @@
+---
+- name: Manage Packages and System Maintenance
+  hosts: cloudos_server
+  become: yes
+  vars:
+    kali_image: cloudkali/kali-desktop
+  tasks:
+    - name: Update Kali container packages
+      docker_container:
+        name: kali-update-temp
+        image: "{{ kali_image }}"
+        state: started
+        command: bash -c "apt-get update && apt-get upgrade -y && apt-get clean"
+        auto_remove: yes
+      register: kali_update
+      ignore_errors: yes
+
+    - name: Remove temporary Kali container
+      docker_container:
+        name: kali-update-temp
+        state: absent
+      when: kali_update.changed
+
+    - name: Install additional cybersecurity tools
+      docker_container:
+        name: kali-tools-temp
+        image: "{{ kali_image }}"
+        state: started
+        command: bash -c "apt-get update && apt-get install -y nmap wireshark-common sqlmap hydra john metasploit-framework && apt-get clean"
+        auto_remove: yes
+      register: tools_install
+      ignore_errors: yes
+
+    - name: Remove temporary tools container
+      docker_container:
+        name: kali-tools-temp
+        state: absent
+      when: tools_install.changed
+
+    - name: Clean up unused Docker images
+      command: docker image prune -f
+      register: image_cleanup
+
+    - name: Clean up unused Docker containers
+      command: docker container prune -f
+      register: container_cleanup
+
+    - name: Clean up unused Docker networks
+      command: docker network prune -f
+      register: network_cleanup
+
+    - name: Check disk space usage
+      command: df -h
+      register: disk_usage
+
+    - name: Alert if disk usage is over 80%
+      debug:
+        msg: "WARNING: Disk usage is high! {{ disk_usage.stdout_lines[1] }}"
+      when: disk_usage.stdout_lines[1] is search('[8-9][0-9]%|100%')
+
+    - name: Get Docker system disk usage
+      command: docker system df
+      register: docker_disk_usage
+
+    - name: Display Docker disk usage
+      debug:
+        msg: "{{ docker_disk_usage.stdout_lines }}"
+
+    - name: Display cleanup summary
+      debug:
+        msg: |
+          System maintenance completed:
+          - Images cleaned: {{ image_cleanup.stdout }}
+          - Containers cleaned: {{ container_cleanup.stdout }}
+          - Networks cleaned: {{ network_cleanup.stdout }}
+          - Disk usage: {{ disk_usage.stdout_lines[1] }}
+
+    - name: Check system load
+      command: uptime
+      register: system_load
+
+    - name: Display system load
+      debug:
+        msg: "System load: {{ system_load.stdout }}"
+
+    - name: Check memory usage
+      command: free -h
+      register: memory_usage
+
+    - name: Display memory usage
+      debug:
+        msg: "Memory usage: {{ memory_usage.stdout_lines[1] }}"

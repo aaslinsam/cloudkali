@@ -1,0 +1,104 @@
+---
+- name: Deploy CloudOS Application
+  hosts: cloudos_server
+  become: yes
+  vars:
+    app_dir: /opt/cloudkali
+    backup_dir: /opt/backups
+  tasks:
+    - name: Create timestamp for backup
+      command: date +%Y%m%d_%H%M%S
+      register: timestamp
+
+    - name: Backup current application if exists
+      archive:
+        path: "{{ app_dir }}"
+        dest: "{{ backup_dir }}/cloudkali_backup_{{ timestamp.stdout }}.tar.gz"
+        format: gz
+        when: ansible_stat.path is defined
+
+    - name: Check if application directory exists
+      stat:
+        path: "{{ app_dir }}"
+      register: app_dir_stat
+
+    - name: Pull latest code from GitHub
+      git:
+        repo: "https://github.com/yourusername/cloudkali.git"
+        dest: "{{ app_dir }}"
+        version: main
+        force: yes
+      when: app_dir_stat.stat.exists
+
+    - name: Clone repository if doesn't exist
+      git:
+        repo: "https://github.com/yourusername/cloudkali.git"
+        dest: "{{ app_dir }}"
+        version: main
+      when: not app_dir_stat.stat.exists
+
+    - name: Set correct permissions
+      file:
+        path: "{{ app_dir }}"
+        owner: ubuntu
+        group: ubuntu
+        recurse: yes
+        mode: '0755'
+
+    - name: Stop existing containers
+      command:
+        cmd: docker-compose down
+        chdir: "{{ app_dir }}"
+      ignore_errors: yes
+
+    - name: Build and start Docker containers
+      command:
+        cmd: docker-compose up -d --build
+        chdir: "{{ app_dir }}"
+
+    - name: Wait for services to start
+      pause:
+        seconds: 30
+
+    - name: Check backend health
+      uri:
+        url: "http://localhost:8000/health"
+        method: GET
+      register: health_check
+      retries: 5
+      delay: 10
+      until: health_check.status == 200
+
+    - name: Check frontend accessibility
+      uri:
+        url: "http://localhost:3000"
+        method: GET
+      register: frontend_check
+      retries: 5
+      delay: 10
+      until: frontend_check.status == 200
+
+    - name: Check nginx accessibility
+      uri:
+        url: "http://localhost"
+        method: GET
+      register: nginx_check
+      retries: 5
+      delay: 10
+      until: nginx_check.status == 200
+
+    - name: Display deployment status
+      debug:
+        msg: |
+          Deployment completed successfully!
+          Backend Health: {{ health_check.status }}
+          Frontend Status: {{ frontend_check.status }}
+          Nginx Status: {{ nginx_check.status }}
+
+    - name: Display service URLs
+      debug:
+        msg: |
+          Application URLs:
+          - Main App: http://{{ ansible_host }}
+          - API Docs: http://{{ ansible_host }}/docs
+          - Health Check: http://{{ ansible_host }}/health

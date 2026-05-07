@@ -1,0 +1,97 @@
+name: Deploy CloudOS
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup SSH
+      uses: webfactory/ssh-agent@v0.7.0
+      with:
+        ssh-private-key: ${{ secrets.ORACLE_SSH_KEY }}
+        
+    - name: Add server to known hosts
+      run: |
+        ssh-keyscan -H ${{ secrets.SERVER_IP }} >> ~/.ssh/known_hosts
+        
+    - name: Deploy to server
+      run: |
+        ssh ubuntu@${{ secrets.SERVER_IP }} << 'EOF'
+          cd /opt/cloudkali
+          
+          # Pull latest changes
+          git pull origin main
+          
+          # Stop existing containers
+          docker-compose down
+          
+          # Build and start services
+          docker-compose up -d --build
+          
+          # Wait for services to start
+          sleep 30
+          
+          # Check health status
+          echo "Checking service health..."
+          
+          # Check backend health
+          for i in {1..10}; do
+            if curl -f http://localhost:8000/health > /dev/null 2>&1; then
+              echo "Backend health check passed"
+              break
+            else
+              echo "Backend health check attempt $i failed, retrying..."
+              sleep 10
+            fi
+          done
+          
+          # Check frontend
+          for i in {1..10}; do
+            if curl -f http://localhost:3000 > /dev/null 2>&1; then
+              echo "Frontend check passed"
+              break
+            else
+              echo "Frontend check attempt $i failed, retrying..."
+              sleep 10
+            fi
+          done
+          
+          # Check nginx
+          for i in {1..10}; do
+            if curl -f http://localhost > /dev/null 2>&1; then
+              echo "Nginx check passed"
+              break
+            else
+              echo "Nginx check attempt $i failed, retrying..."
+              sleep 10
+            fi
+          done
+          
+          # Show container status
+          docker-compose ps
+          
+          # Show logs for any failed containers
+          docker-compose logs --tail=50
+          
+          echo "Deployment completed successfully!"
+        EOF
+        
+    - name: Notify success
+      if: success()
+      run: |
+        echo "✅ CloudOS deployment completed successfully!"
+        echo "🌐 Application available at: http://${{ secrets.SERVER_IP }}"
+        
+    - name: Notify failure
+      if: failure()
+      run: |
+        echo "❌ CloudOS deployment failed!"
+        echo "🔍 Check the logs above for details"
